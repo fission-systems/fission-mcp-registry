@@ -21,9 +21,13 @@ Each Fission release attaches `fission-mcp.mcpb`, an
 for macOS, Linux x86_64 and Windows x86_64. The registry entry points at that
 asset and carries its SHA-256.
 
-[`publish.yml`](.github/workflows/publish.yml) runs every six hours and on
-demand. It takes the latest Fission release (or the tag given) and stops if
-the registry already lists that version. Otherwise it:
+[`publish.yml`](.github/workflows/publish.yml) runs when Fission's
+[Release downstream](https://github.com/fission-systems/Fission/blob/main/docs/RELEASE_DOWNSTREAM.md)
+workflow dispatches it for a new release, every six hours as a catch-up, and
+on demand. Fission's shared release check (`release-identity.yml`) resolves
+the tag (the latest release by default) and proves it against the release's
+`release.json`; a tag that is no longer the latest is skipped. The run stops
+if the registry already lists that version. Otherwise it:
 
 1. downloads the release's `fission-mcp.mcpb` and checks it against the
    release's `SHA256SUMS`;

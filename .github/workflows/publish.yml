@@ -1,15 +1,24 @@
 # Publishes Fission's entry in the official MCP Registry
 # (registry.modelcontextprotocol.io) as io.github.fission-systems/fission.
 #
-# It runs on a schedule and on demand. Each run takes the latest Fission
-# release (or the tag given), and does nothing if the registry already lists
-# that version. Otherwise it downloads the release's fission-mcp.mcpb, checks
-# it against the release's SHA256SUMS, renders server.json with that digest,
-# and publishes it. The namespace is proved by this workflow's GitHub OIDC
-# token (any repository owned by fission-systems may publish under
-# io.github.fission-systems), so no credential is stored here, and Fission's
-# own release workflow needs no access to this repository.
+# Fission's "Release downstream" workflow dispatches this when a release is
+# published; the schedule catches up, and a manual run retries one release.
+# Fission's shared release check (release-identity.yml) resolves the tag and
+# proves it against the release's release.json; a tag that is no longer the
+# latest is skipped, so an old run never republishes a superseded version.
+# The run does nothing if the registry already lists that version. Otherwise
+# it downloads the release's fission-mcp.mcpb, checks it against the release's
+# SHA256SUMS, renders server.json with that digest, and publishes it. The
+# namespace is proved by this workflow's GitHub OIDC token (any repository
+# owned by fission-systems may publish under io.github.fission-systems), so no
+# credential is stored here, and Fission's own release workflow needs no
+# access to this repository.
 name: Publish to the MCP Registry
+
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('release {0}{1} [{2}]', inputs.tag || 'latest', inputs.dry_run && ' (dry-run)' || '', inputs.request_id)
+      || 'scheduled check' }}
 
 on:
   schedule:
@@ -18,10 +27,22 @@ on:
     inputs:
       tag:
         description: "Fission release tag, e.g. v1.2.0 (default: the latest release)"
-        required: false
+        type: string
+        default: ""
+      sha:
+        description: The commit the release's release.json names (checked when set)
+        type: string
         default: ""
       dry_run:
         description: "Check and render only; do not publish"
+        type: boolean
+        default: false
+      request_id:
+        description: Set by Fission's Release downstream workflow to find this run
+        type: string
+        default: ""
+      latest:
+        description: Set by Release downstream (informational; checked again here)
         type: boolean
         default: false
 
@@ -32,7 +53,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  release:
+    name: Release
+    permissions:
+      contents: read
+    # First-party: the check tracks Fission main.
+    uses: fission-systems/Fission/.github/workflows/release-identity.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      tag: ${{ inputs.tag }}
+      sha: ${{ inputs.sha }}
+      follow_latest: true
+
   publish:
+    needs: release
+    if: needs.release.outputs.proceed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -51,17 +85,12 @@ jobs:
       - name: Pick the release
         id: pick
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_INPUT: ${{ inputs.tag }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
-          if [ -n "${TAG_INPUT:-}" ]; then
-            tag="$TAG_INPUT"
-          else
-            # `gh release view` without a tag is the latest release, which
-            # excludes drafts and pre-releases.
-            tag="$(gh release view --repo "$FISSION_REPO" --json tagName --jq .tagName)"
-          fi
+          tag="$TAG"
+          # release-identity refuses prereleases for a follow_latest caller;
+          # the registry lists final versions only, so check again here.
           if ! printf '%s' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "::error::not a final release tag: $tag"
             exit 1
@@ -74,9 +103,11 @@ jobs:
             404) listed=false ;;
             *) echo "::error::registry answered HTTP $code"; exit 1 ;;
           esac
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "listed=$listed" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "listed=$listed"
+          } >> "$GITHUB_OUTPUT"
           echo "$tag: listed=$listed"
 
       - name: Download the bundle and check its digest
